@@ -1,0 +1,587 @@
+import streamlit as st
+import PyPDF2
+import io
+import os
+import requests
+import json
+from typing import List, Dict
+
+# Page configuration
+st.set_page_config(
+    page_title="StudyMate - AI-Powered PDF Q&A System",
+    page_icon="📚",
+    layout="wide"
+)
+
+# Custom CSS for styling
+st.markdown("""
+<style>
+    .main-header {
+        font-size: 3rem;
+        color: #1f4e79;
+        text-align: center;
+        margin-bottom: 2rem;
+    }
+    .sub-header {
+        font-size: 1.5rem;
+        color: #2e75b6;
+        margin-top: 1.5rem;
+        margin-bottom: 1rem;
+    }
+    .info-box {
+        background-color: #d9eaf7;
+        padding: 20px;
+        border-radius: 10px;
+        margin-bottom: 20px;
+    }
+    .success-box {
+        background-color: #e2f0d9;
+        padding: 15px;
+        border-radius: 10px;
+        margin: 10px 0;
+    }
+    .question-box {
+        background-color: #f4f4f4;
+        padding: 15px;
+        border-radius: 10px;
+        margin: 10px 0;
+    }
+    .answer-box {
+        background-color: #fff;
+        border-left: 5px solid #2e75b6;
+        padding: 15px;
+        margin: 15px 0;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    .stButton button {
+        background-color: #2e75b6;
+        color: white;
+        font-weight: bold;
+    }
+    .sidebar .sidebar-content {
+        background-color: #f0f5fa;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# Initialize session state variables
+if 'uploaded_pdfs' not in st.session_state:
+    st.session_state.uploaded_pdfs = []
+if 'qa_history' not in st.session_state:
+    st.session_state.qa_history = []
+if 'api_configured' not in st.session_state:
+    st.session_state.api_configured = False
+
+# Function to extract text from PDF
+def extract_text_from_pdf(pdf_file) -> str:
+    try:
+        pdf_reader = PyPDF2.PdfReader(io.BytesIO(pdf_file.read()))
+        text = ""
+        for page in pdf_reader.pages:
+            text += page.extract_text() + "\n"
+        return text
+    except Exception as e:
+        st.error(f"Error extracting text from PDF: {str(e)}")
+        return ""
+
+# Function to call IBM Watsonx.ai API
+def call_watsonx_api(question: str, context: str, api_key: str, project_id: str, url: str) -> str:
+    """
+    Call IBM Watsonx.ai API to generate an answer based on the question and context
+    """
+    try:
+        # Prepare the request
+        headers = {
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json'
+        }
+        
+        # Prepare the prompt
+        prompt = f"""
+        You are StudyMate, an AI academic assistant. Use the following context from the student's study materials to answer their question.
+        
+        Context from study materials:
+        {context}
+        
+        Question: {question}
+        
+        Answer the question based on the provided context. If the answer cannot be found in the context, say so. Provide a clear, concise, and accurate response.
+        
+        Answer:
+        """
+        
+        # Prepare the payload (this may vary based on the specific model you're using)
+        payload = {
+            "model_id": "ibm/granite-13b-instruct-v2",
+            "input": prompt,
+            "parameters": {
+                "decoding_method": "sample",
+                "max_new_tokens": 500,
+                "min_new_tokens": 1,
+                "temperature": 0.7,
+                "top_k": 50,
+                "top_p": 1
+            },
+            "project_id": project_id
+        }
+        
+        # Make the API request
+        response = requests.post(
+            f"{url}/ml/v1/text/generation",
+            headers=headers,
+            json=payload
+        )
+        
+        if response.status_code == 200:
+            result = response.json()
+            return result.get('results', [{}])[0].get('generated_text', 'No answer generated')
+        else:
+            return f"API Error: {response.status_code} - {response.text}"
+            
+    except Exception as e:
+        return f"Error calling API: {str(e)}"
+
+# Main app interface
+def main():
+    st.markdown('<h1 class="main-header">📚 StudyMate</h1>', unsafe_allow_html=True)
+    st.markdown('<p style="text-align: center; font-size: 1.2rem;">An AI-Powered PDF-Based Q&A System for Students</p>', unsafe_allow_html=True)
+    
+    # Sidebar for API configuration and PDF upload
+    with st.sidebar:
+        st.header("Configuration")
+        
+        # API credentials input
+        st.subheader("IBM Watsonx API Settings")
+        api_key = st.text_input("API Key", type="password", help="Your IBM Cloud API key")
+        project_id = st.text_input("Project ID", help="Your Watsonx project ID")
+        url = st.text_input("API URL", value="https://us-south.ml.cloud.ibm.com", help="Watsonx API endpoint URL")
+        
+        if st.button("Save API Configuration"):
+            if api_key and project_id and url:
+                st.session_state.api_configured = True
+                st.success("API configuration saved successfully!")
+            else:
+                st.error("Please provide all required API credentials")
+        
+        st.divider()
+        
+        # PDF upload section
+        st.subheader("Upload Study Materials")
+        uploaded_files = st.file_uploader(
+            "Choose PDF files", 
+            type="pdf", 
+            accept_multiple_files=True,
+            help="Upload one or more PDFs containing your study materials"
+        )
+        
+        if uploaded_files:
+            for uploaded_file in uploaded_files:
+                if uploaded_file not in [pdf['file'] for pdf in st.session_state.uploaded_pdfs]:
+                    # Extract text and store in session state
+                    text = extract_text_from_pdf(uploaded_file)
+                    if text:
+                        st.session_state.uploaded_pdfs.append({
+                            "name": uploaded_file.name,
+                            "content": text,
+                            "file": uploaded_file
+                        })
+                        st.success(f"Processed {uploaded_file.name}")
+    
+    # Main content area
+    col1, col2 = st.columns([1, 2])
+    
+    with col1:
+        st.markdown('<div class="info-box">', unsafe_allow_html=True)
+        st.subheader("How to Use StudyMate")
+        st.markdown("""
+        1. Enter your IBM Watsonx API credentials in the sidebar
+        2. Upload one or more PDF study materials
+        3. Ask questions about your materials in the chat interface
+        4. Receive AI-generated answers based on your documents
+        """)
+        st.markdown('</div>', unsafe_allow_html=True)
+        
+        # Display uploaded PDFs
+        if st.session_state.uploaded_pdfs:
+            st.markdown('<div class="sub-header">Your Study Materials</div>', unsafe_allow_html=True)
+            for pdf in st.session_state.uploaded_pdfs:
+                st.markdown(f'<div class="success-box">📄 {pdf["name"]}</div>', unsafe_allow_html=True)
+        else:
+            st.info("Upload PDFs using the sidebar to get started")
+    
+    with col2:
+        # Q&A interface
+        st.markdown('<div class="sub-header">Ask Questions About Your Study Materials</div>', unsafe_allow_html=True)
+        
+        # Question input
+        question = st.text_input("Enter your question:", placeholder="e.g., What are the main concepts in chapter 3?")
+        
+        if st.button("Get Answer") and question:
+            if not st.session_state.uploaded_pdfs:
+                st.warning("Please upload at least one PDF first.")
+            elif not st.session_state.api_configured:
+                st.warning("Please configure your API credentials first.")
+            else:
+                with st.spinner("Analyzing your documents and generating answer..."):
+                    # Combine all PDF texts as context (in a real app, you'd use semantic search here)
+                    all_context = "\n\n".join([pdf["content"] for pdf in st.session_state.uploaded_pdfs])
+                    
+                    # For demo purposes, limit context length to avoid API issues
+                    if len(all_context) > 4000:
+                        all_context = all_context[:4000] + "... [content truncated for demo]"
+                    
+                    # Generate answer using the API
+                    answer = call_watsonx_api(question, all_context, api_key, project_id, url)
+                    
+                    # Add to QA history
+                    st.session_state.qa_history.append({
+                        "question": question,
+                        "answer": answer
+                    })
+        
+        # Display QA history
+        if st.session_state.qa_history:
+            st.markdown('<div class="sub-header">Question History</div>', unsafe_allow_html=True)
+            for i, qa in enumerate(reversed(st.session_state.qa_history)):
+                st.markdown(f'<div class="question-box"><strong>Q:</strong> {qa["question"]}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="answer-box"><strong>A:</strong> {qa["answer"]}</div>', unsafe_allow_html=True)
+
+if __name__ == "_main_":
+ main()
+def _init_(self, api_key: str, project_id: str, url: str = "https://us-south.ml.cloud.ibm.com"):
+        """
+        Initialize the StudyMate backend with IBM Watsonx credentials
+        
+        Args:
+            api_key: IBM Cloud API key
+            project_id: Watsonx project ID
+            url: Watsonx API endpoint URL
+        """
+        self.api_key = api_key
+        self.project_id = project_id
+        self.url = url
+        self.model = None
+        self.embedding_model = None
+        self.index = None
+        self.documents = []  # Store document chunks
+        self.document_metadata = []  # Store metadata about each chunk
+        self.document_embeddings = None
+        
+        # Initialize models
+        self._initialize_models()
+        
+    def _initialize_models(self):
+        """Initialize the embedding model and Watsonx model"""
+        try:
+            # Initialize embedding model
+            self.embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
+            
+            # Initialize Watsonx credentials and model
+            credentials = Credentials(
+                api_key=self.api_key,
+                project_id=self.project_id,
+                url=self.url
+            )
+            
+            # Use IBM Granite model
+            self.model = Model(
+                model_id="ibm/granite-13b-instruct-v2",
+                credentials=credentials,
+                params={
+                    "decoding_method": "sample",
+                    "max_new_tokens": 500,
+                    "min_new_tokens": 1,
+                    "temperature": 0.7,
+                    "top_k": 50,
+                    "top_p": 1
+                }
+            )
+            
+            print("Models initialized successfully")
+            
+        except Exception as e:
+            print(f"Error initializing models: {str(e)}")
+            raise
+    
+    def extract_text_from_pdf(self, pdf_path: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> List[Dict]:
+        """
+        Extract text from PDF and chunk it for processing
+        import os
+import fitz  # PyMuPDF
+import numpy as np
+from sentence_transformers import SentenceTransformer
+import faiss
+from ibm_watsonx_ai.foundation_models import Model
+from ibm_watsonx_ai.metanames import GenTextParamsMetaNames
+import re
+from typing import List, Dict, Tuple
+import hashlib
+import json
+from pathlib import Path
+
+class StudyMateBackend:
+        Args:
+            pdf_path: Path to the PDF file
+            chunk_size: Size of each text chunk
+            chunk_overlap: Overlap between chunks
+            
+        Returns:
+            List of dictionaries containing chunk text and metadata
+        """
+        try:
+            doc = fitz.open(pdf_path)
+            chunks = []
+            metadata = []
+            
+            for page_num in range(len(doc)):
+                page = doc.load_page(page_num)
+                text = page.get_text()
+                
+                # Clean and normalize text
+                text = re.sub(r'\s+', ' ', text).strip()
+                
+                # Split text into chunks
+                for i in range(0, len(text), chunk_size - chunk_overlap):
+                    chunk = text[i:i + chunk_size]
+                    if chunk.strip():
+                        chunk_id = f"{os.path.basename(pdf_path)}_p{page_num+1}_c{len(chunks)+1}"
+                        chunks.append(chunk)
+                        metadata.append({
+                            "chunk_id": chunk_id,
+                            "source": os.path.basename(pdf_path),
+                            "page": page_num + 1,
+                            "start_char": i,
+                            "end_char": i + len(chunk)
+                        })
+            
+            doc.close()
+            return chunks, metadata
+            
+        except Exception as e:
+            print(f"Error extracting text from PDF: {str(e)}")
+            return [], []
+    
+    def create_vector_index(self, documents: List[str]):
+        """
+        Create a FAISS index for semantic search
+        
+        Args:
+            documents: List of document chunks to index
+        """
+        try:
+            # Generate embeddings for all documents
+            embeddings = self.embedding_model.encode(documents, convert_to_numpy=True)
+            
+            # Create FAISS index
+            dimension = embeddings.shape[1]
+            self.index = faiss.IndexFlatL2(dimension)
+            self.index.add(embeddings.astype(np.float32))
+            
+            self.document_embeddings = embeddings
+            print(f"Created FAISS index with {len(documents)} documents")
+            
+        except Exception as e:
+            print(f"Error creating vector index: {str(e)}")
+            raise
+    
+    def semantic_search(self, query: str, top_k: int = 5) -> List[Tuple[str, float]]:
+        """
+        Perform semantic search to find relevant document chunks
+        
+        Args:
+            query: The search query
+            top_k: Number of results to return
+            
+        Returns:
+            List of tuples containing (chunk_text, similarity_score)
+        """
+        try:
+            if self.index is None or len(self.documents) == 0:
+                return []
+            
+            # Encode query
+            query_embedding = self.embedding_model.encode([query], convert_to_numpy=True)
+            
+            # Search the index
+            distances, indices = self.index.search(query_embedding.astype(np.float32), top_k)
+            
+            # Get results
+            results = []
+            for i, idx in enumerate(indices[0]):
+                if idx < len(self.documents):
+                    similarity = 1 - (distances[0][i] / np.max(distances[0]) if np.max(distances[0]) > 0 else 1)
+                    results.append((self.documents[idx], similarity, self.document_metadata[idx]))
+            
+            return results
+            
+        except Exception as e:
+            print(f"Error performing semantic search: {str(e)}")
+            return []
+    
+    def generate_answer(self, question: str, context: str) -> str:
+        """
+        Generate an answer using IBM Granite model
+        
+        Args:
+            question: The user's question
+            context: Relevant context from documents
+            
+        Returns:
+            Generated answer
+        """
+        try:
+            prompt = f"""
+            You are StudyMate, an AI academic assistant. Use the following context from the student's study materials to answer their question.
+            
+            Context from study materials:
+            {context}
+            
+            Question: {question}
+            
+            Answer the question based on the provided context. If the answer cannot be found in the context, say so. 
+            Provide a clear, concise, and accurate response. Include page references if available.
+            
+            Answer:
+            """
+            
+            response = self.model.generate(prompt=prompt)
+            return response
+            
+        except Exception as e:
+            return f"Error generating answer: {str(e)}"
+    
+    def process_pdf(self, pdf_path: str):
+        """
+        Process a PDF file: extract text, chunk it, and add to vector store
+        
+        Args:
+            pdf_path: Path to the PDF file
+        """
+        try:
+            # Extract text and chunk it
+            chunks, metadata = self.extract_text_from_pdf(pdf_path)
+            
+            if not chunks:
+                print(f"No text extracted from {pdf_path}")
+                return False
+            
+            # Add to documents
+            start_idx = len(self.documents)
+            self.documents.extend(chunks)
+            self.document_metadata.extend(metadata)
+            
+            # Update vector index
+            if self.index is None:
+                self.create_vector_index(self.documents)
+            else:
+                # Add new embeddings to existing index
+                new_embeddings = self.embedding_model.encode(chunks, convert_to_numpy=True)
+                self.index.add(new_embeddings.astype(np.float32))
+                
+                # Update document embeddings
+                if self.document_embeddings is None:
+                    self.document_embeddings = new_embeddings
+                else:
+                    self.document_embeddings = np.vstack([self.document_embeddings, new_embeddings])
+            
+            print(f"Processed {pdf_path}: {len(chunks)} chunks added")
+            return True
+            
+        except Exception as e:
+            print(f"Error processing PDF {pdf_path}: {str(e)}")
+            return False
+    
+    def ask_question(self, question: str, top_k: int = 3) -> Dict:
+        """
+        Main Q&A function: search for relevant content and generate answer
+        
+        Args:
+            question: The user's question
+            top_k: Number of context chunks to use
+            
+        Returns:
+            Dictionary containing answer and sources
+        """
+        try:
+            if not self.documents:
+                return {
+                    "answer": "No documents processed yet. Please upload PDF files first.",
+                    "sources": []
+                }
+            
+            # Perform semantic search
+            results = self.semantic_search(question, top_k=top_k)
+            
+            if not results:
+                return {
+                    "answer": "No relevant information found in the documents.",
+                    "sources": []
+                }
+            
+            # Prepare context from search results
+            context = ""
+            sources = []
+            
+            for i, (chunk, similarity, metadata) in enumerate(results):
+                context += f"[Context {i+1}, Similarity: {similarity:.2f}]\n{chunk}\n\n"
+                sources.append({
+                    "source": metadata["source"],
+                    "page": metadata["page"],
+                    "similarity": float(similarity)
+                })
+            
+            # Generate answer
+            answer = self.generate_answer(question, context)
+            
+            return {
+                "answer": answer,
+                "sources": sources
+            }
+            
+        except Exception as e:
+            return {
+                "answer": f"Error processing your question: {str(e)}",
+                "sources": []
+            }
+
+
+# Example usage and test function
+def main():
+    # Initialize StudyMate backend
+    # Replace with your actual IBM Watsonx credentials
+    API_KEY = os.getenv("IBM_API_KEY", "your_api_key_here")
+    PROJECT_ID = os.getenv("IBM_PROJECT_ID", "your_project_id_here")
+    
+    studymate = StudyMateBackend(api_key=API_KEY, project_id=PROJECT_ID)
+    
+    # Process PDF files (example)
+    pdf_directory = "pdf_documents"  # Directory containing PDF files
+    if os.path.exists(pdf_directory):
+        for pdf_file in os.listdir(pdf_directory):
+            if pdf_file.endswith(".pdf"):
+                pdf_path = os.path.join(pdf_directory, pdf_file)
+                studymate.process_pdf(pdf_path)
+    
+    # Example questions
+    questions = [
+        "What are the main concepts discussed in chapter 3?",
+        "Explain the key findings of the research.",
+        "What methods were used in the study?",
+        "Summarize the conclusion section."
+    ]
+    
+    # Ask questions
+    for question in questions:
+        print(f"\nQuestion: {question}")
+        result = studymate.ask_question(question)
+        print(f"Answer: {result['answer']}")
+        if result['sources']:
+            print("Sources:")
+            for source in result['sources']:
+                print(f"  - {source['source']}, page {source['page']} (similarity: {source['similarity']:.2f})")
+
+
+if __name__== "_main_":
+    main()
+    import fitz, faiss, torch, transformers, sentence_transformers
+print("✅ All imports work")
